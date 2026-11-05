@@ -1,0 +1,18 @@
+File,Line,Algorithm,Used for,Key size,Threat,Source
+envelope.py,12,RSA-OAEP,encryption,-,shor,code
+envelope.py,12,SHA-1,hash,-,classical,code
+envelope.py,17,AES-128,symmetric,128,grover,code
+integrity.py,8,MD5,hash,-,classical,code
+integrity.py,13,SHA-1,hash,-,classical,code
+key_exchange.py,18,ECC,keygen,256,shor,code
+key_exchange.py,19,ECDH,key_exchange,-,shor,code
+key_exchange.py,29,ECDH,key_exchange,-,shor,code
+keystore.py,36,RSA,keygen,2048,shor,code
+keystore.py,37,ECC,keygen,256,shor,code
+keystore.py,38,ECC,keygen,256,shor,code
+signing.py,11,ECDSA,signature,-,shor,code
+signing.py,16,ECDSA,signature,-,shor,code
+certs/server.pem,0,RSA,certificate,2048,shor,certificate
+requirements.txt,1,Library,dependency,-,safe,dependency
+requirements.txt,2,Library,dependency,-,safe,dependency
+requirements.txt,3,Library,dependency,-,safe,dependency

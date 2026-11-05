@@ -1,0 +1,6 @@
+Component,Risk,Effort (days),Vulnerable uses,Depends on
+envelope.py,64.3,4.0,3,"integrity.py, keystore.py"
+integrity.py,20.5,2.5,2,-
+key_exchange.py,86.6,6.0,3,keystore.py
+keystore.py,56.2,5.5,3,-
+signing.py,60.0,4.0,2,keystore.py

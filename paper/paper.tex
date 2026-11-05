@@ -1,0 +1,338 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{url}
+\usepackage{xcolor}
+
+\newtheorem{proposition}{Proposition}
+\input{generated/numbers}
+
+\begin{document}
+
+\title{Planning the Migration to Post-Quantum Cryptography as a QUBO Problem: An Adaptive Framework Evaluated with QAOA and Classical Solvers}
+
+% TODO(authors): add the department name and the project guide (as a further author) if the venue expects them.
+\author{\IEEEauthorblockN{J. Sreeya, I. Loukika, G. Anvitha and K. Siddardha}
+\IEEEauthorblockA{Seshadri Rao Gudlavalleru Engineering College\\
+Gudlavalleru, Andhra Pradesh, India\\
+sreyajunapudi@gmail.com, loukikainkollu@gmail.com,\\
+gummadianvitha@gmail.com, siddardhakotturu@gmail.com}}
+
+\maketitle
+
+\begin{abstract}
+Public-key algorithms such as RSA and elliptic-curve cryptography will be broken by a large quantum computer, and standards bodies now require organisations to move to post-quantum cryptography (PQC). Existing migration frameworks help to find vulnerable cryptography and to rank it, but they leave the order of migration to manual judgement. This paper presents an adaptive migration framework for Python software and formulates the ordering decision as a quadratic unconstrained binary optimisation (QUBO) problem: components are assigned to migration phases so that high-risk components are migrated early, no component is migrated before one it depends on, and effort is balanced across phases. The balance term needs no slack variables, and we prove a penalty bound under which every minimum-energy solution is a valid plan. The framework scans source code with syntax-tree analysis, scores risk per component, and recommends replacements from NIST FIPS 203, 204 and 205. We solve the QUBO exactly, with a greedy heuristic, with simulated annealing, and with the Quantum Approximate Optimization Algorithm (QAOA) on a state-vector simulator. On \qaoaRuns{} QAOA runs with up to \qaoaMaxQubits{} qubits, QAOA raises the probability of measuring the optimal plan over uniform sampling by a mean factor of \qaoaAmpBig{} at \qaoaMaxQubits{} qubits, and at depth 3 it returns the optimum in \qaoaFoundDeep\% of runs when the best of 2048 measurements is kept. It does not outperform simulated annealing, which is faster and scales to 120 variables. On five open-source projects and a case-study application, optimised plans have up to 60\% lower energy than the greedy baseline, and migrating the case study to ML-KEM-768 and ML-DSA-65 removes all 14 vulnerable usages at a cost of 5.1~kB of additional cryptographic data per transfer.
+\end{abstract}
+
+\begin{IEEEkeywords}
+post-quantum cryptography, cryptographic migration, crypto-agility, QUBO, QAOA, simulated annealing, static analysis
+\end{IEEEkeywords}
+
+\section{Introduction}
+The security of RSA, Diffie--Hellman and elliptic-curve cryptography rests on integer factorisation and discrete logarithms, both of which Shor's algorithm solves in polynomial time on a quantum computer~\cite{shor}. Resource estimates for breaking RSA-2048 have fallen steadily~\cite{gidney}, and ciphertext recorded today can be decrypted once such a machine exists. Mosca's inequality captures the consequence: if the time data must remain secret plus the time needed to migrate exceeds the time until a cryptographically relevant quantum computer exists, the data is already exposed~\cite{mosca}. In 2024 NIST published the first post-quantum standards, ML-KEM (FIPS~203), ML-DSA (FIPS~204) and SLH-DSA (FIPS~205)~\cite{fips203,fips204,fips205}, and its draft transition report proposes deprecating quantum-vulnerable public-key algorithms after 2030 and disallowing them after 2035~\cite{ir8547}.
+
+Migration is slow because cryptography is spread across many components that depend on each other~\cite{joseph,ott}. An organisation has to answer three questions: where is vulnerable cryptography used, what should replace it, and in which order should components be migrated. The first two are increasingly well supported by inventory tools and standards. The third is usually answered with a priority matrix or by hand~\cite{hasan,weinberg}, although it is a combinatorial problem: the order must respect dependencies between components, reduce the most risk earliest, and fit the available effort in each phase.
+
+This paper treats the ordering question as an optimisation problem and studies whether a quantum optimisation algorithm can solve it. The contributions are:
+\begin{itemize}
+\item A QUBO formulation of phased PQC migration planning with risk, dependency and workload-balance terms, in which the balance term requires no slack variables, together with a proof of a penalty bound that guarantees valid minimum-energy solutions (Section~\ref{sec:qubo}).
+\item An open, end-to-end framework for Python projects that builds a cryptographic inventory by syntax-tree analysis, scores risk per component, recommends NIST-standard replacements, and produces the plan (Section~\ref{sec:framework}).
+\item An empirical comparison of exact enumeration, a greedy heuristic, simulated annealing and QAOA on synthetic instances, five open-source projects and a case-study application, reported with the limits of the quantum approach stated plainly (Section~\ref{sec:eval}).
+\item Measurements of security and performance before and after migrating the case-study application to ML-KEM-768 and ML-DSA-65.
+\end{itemize}
+We do not claim a quantum advantage. The QAOA results are obtained on a classical simulator at sizes where classical solvers are faster; their value is as a baseline for how the algorithm behaves on this problem class.
+
+\section{Background and Related Work}
+\subsection{Quantum Threat and Post-Quantum Standards}
+Shor's algorithm breaks RSA, DSA, Diffie--Hellman and elliptic-curve schemes outright~\cite{shor}. Grover's algorithm gives a quadratic speed-up for unstructured search~\cite{grover}, which halves the effective key length of symmetric ciphers and is countered by 256-bit keys. Post-quantum schemes rely on problems for which no efficient quantum algorithm is known~\cite{bernstein}. ML-KEM and ML-DSA are lattice-based; SLH-DSA is hash-based. Their costs in protocols have been measured mainly for TLS~\cite{paquin,sikeridis}: computation is competitive with classical schemes, while keys, ciphertexts and signatures are considerably larger.
+
+\subsection{Migration Frameworks}
+Ott \emph{et al.} identify migration and cryptographic agility as open research problems~\cite{ott}, and Joseph \emph{et al.} describe the organisational transition~\cite{joseph}. Hasan \emph{et al.} propose a framework that models dependencies between data assets and cryptosystems as a graph and uses it to identify what must be replaced~\cite{hasan}; the ordering is derived from graph analysis and no optimisation model is solved. Weinberg's QUASAR framework is a strategic, organisation-level process~\cite{weinberg}. N\"ather and Hirsch build a static, rule-based scanner that exports a cryptographic bill of materials and flags PQC migration candidates~\cite{naether}. These works establish inventory, dependency analysis and prioritisation as the main steps. None of them, to our knowledge, formulates the assignment of components to migration phases as a mathematical optimisation problem, and we found no prior use of QUBO or QAOA for this task.
+
+\subsection{Detecting Cryptography in Code}
+Static analysis of cryptographic API use is well studied for Java, for example CryptoGuard~\cite{cryptoguard} and CrySL~\cite{crysl}. For Python, Wickert \emph{et al.} analysed crypto misuse across open-source projects with a multi-language analysis framework~\cite{wickert}. These tools target \emph{misuse} (weak modes, hard-coded keys). Our scanner targets a different property, quantum vulnerability, where a correctly used RSA key is still a finding.
+
+\subsection{QUBO and QAOA}
+A QUBO problem asks for $x\in\{0,1\}^N$ minimising $x^{\mathsf T}Qx$. Many scheduling and assignment problems have QUBO forms~\cite{lucas,glover}. Constraints are expressed as penalty terms, and inequality constraints usually cost additional slack variables. QAOA~\cite{farhi} prepares the state
+\begin{equation}
+|\boldsymbol\gamma,\boldsymbol\beta\rangle=\prod_{l=1}^{p}e^{-i\beta_l H_M}e^{-i\gamma_l H_C}\,|+\rangle^{\otimes N},
+\label{eq:qaoa}
+\end{equation}
+where $H_C$ encodes the cost function, $H_M=\sum_j X_j$ is the mixer, and the $2p$ angles are tuned by a classical optimiser to minimise $\langle H_C\rangle$. Constrained problems can use penalty terms, as here, or constraint-preserving mixers~\cite{hadfield}. Warm-starting the angles for depth $p{+}1$ from those of depth $p$ improves optimisation~\cite{zhou}. A recent review summarises the state of QAOA and its limits on current hardware~\cite{blekos}.
+
+\section{The Framework}
+\label{sec:framework}
+Fig.~\ref{fig:pipeline} shows the pipeline. Each stage consumes the output of the previous one, so only the scanner depends on the programming language.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3.2mm, every node/.style={font=\footnotesize},
+  box/.style={draw, rounded corners=2pt, minimum height=6.5mm, minimum width=27mm, align=center, fill=black!4},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (scan) {Scanner\\[-1pt]\scriptsize code, certificates, dependencies};
+\node[box, below=of scan] (risk) {Risk scoring\\[-1pt]\scriptsize components, dependency graph};
+\node[box, below=of risk] (rec) {Recommender\\[-1pt]\scriptsize FIPS 203/204/205 rules};
+\node[box, right=7mm of scan] (qubo) {QUBO builder\\[-1pt]\scriptsize phase assignment};
+\node[box, below=of qubo] (solve) {Solvers\\[-1pt]\scriptsize exact, greedy, SA, QAOA};
+\node[box, below=of solve] (plan) {Migration plan\\[-1pt]\scriptsize and evaluation};
+\draw[arr] (scan) -- (risk);
+\draw[arr] (risk) -- (rec);
+\draw[arr] (risk.east) -- ++(3.5mm,0) |- (qubo.west);
+\draw[arr] (qubo) -- (solve);
+\draw[arr] (solve) -- (plan);
+\draw[arr] (rec.east) -- (plan.west);
+\end{tikzpicture}
+\caption{Pipeline of the framework.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Cryptographic Inventory}
+The scanner parses each Python file into an abstract syntax tree. It records import statements to resolve local names to fully qualified ones (so that \texttt{h.md5} is recognised after \texttt{import hashlib as h}) and matches every call and attribute reference against a rule table covering the \texttt{cryptography}, PyCryptodome, \texttt{hashlib}, PyJWT, \texttt{rsa}, \texttt{ecdsa}, Paramiko and \texttt{ssl} libraries. Key sizes are read from literal arguments. Working on the syntax tree avoids the false matches in comments and strings that text search produces. PEM certificates and key files are parsed for their public-key type, and dependency manifests are checked for libraries without PQC support. Each finding records file, line, algorithm, usage (key exchange, encryption, signature, key generation, hash, symmetric, protocol, certificate) and key size. Test code is excluded.
+
+\subsection{Risk Model}
+Each algorithm $a$ has a vulnerability $v(a)\in[0,1]$: 1 for schemes broken by Shor's algorithm, 0.5--0.8 for classically weak primitives (MD5, SHA-1, DES, RC4), 0.1--0.3 for symmetric keys weakened by Grover's algorithm, and 0 for quantum-safe algorithms. Each usage $u$ has a weight $w(u)$ that is highest (1.0) for key exchange and encryption, which are exposed to harvest-now-decrypt-later attacks, and lower for signatures (0.8) and hashes (0.6). A component is one module that uses cryptography. With finding severities $s_f=v(a_f)\,w(u_f)$, the risk of component $i$ is
+\begin{equation}
+R_i=100\,\bigl(0.7\max_f s_f+0.3\,\overline{s}\bigr)\Bigl(\tfrac12+\tfrac14\sigma_i+\tfrac14\epsilon_i\Bigr),
+\label{eq:risk}
+\end{equation}
+where $\overline{s}$ is the mean severity and $\sigma_i,\epsilon_i\in[0,1]$ are the component's sensitivity and exposure. These two context values are estimated from module names and can be set by the user; this is the sense in which the framework is adaptive. Effort $E_i$ is estimated in person-days from the number and kind of vulnerable usages and the number of dependent modules. The project's readiness score is $100-\frac1n\sum_iR_i$. Component $i$ depends on $j$ if $j$ is reachable from $i$ in the import graph; the transitive reduction of this relation gives the dependency set $D$.
+
+\subsection{Recommendation}
+A rule engine maps each finding to a replacement (Table~\ref{tab:rules}). The parameter set follows the component's sensitivity, and hybrid key exchange is suggested for exposed channels.
+
+\begin{table}[t]
+\caption{Replacement rules}
+\label{tab:rules}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{2.9cm}p{3.1cm}l@{}}
+\toprule
+Finding & Replacement & Standard\\
+\midrule
+RSA encryption, ECDH, DH, X25519 & ML-KEM-768; ML-KEM-1024 if sensitivity is high & FIPS 203\\
+RSA, ECDSA, EdDSA, DSA signatures & ML-DSA-65; ML-DSA-87 if sensitivity is high & FIPS 204\\
+Certificates & ML-DSA-65; SLH-DSA for long-lived roots & FIPS 204/205\\
+MD5, SHA-1 & SHA-256 or SHA3-256 & FIPS 180-4/202\\
+AES-128, DES, 3DES, RC4 & AES-256-GCM & FIPS 197\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{QUBO Formulation of Migration Planning}
+\label{sec:qubo}
+Let there be $n$ vulnerable components and $P$ phases. The binary variable $x_{i,p}=1$ means that component $i$ is migrated in phase $p\in\{0,\dots,P-1\}$, giving $N=nP$ variables. Let $r_i=R_i/\max_kR_k$ be the normalised risk and $e_i=E_i/\sum_kE_k$ the share of total effort. The energy is
+\begin{equation}
+H=H_{\text{risk}}+H_{\text{bal}}+H_{\text{one}}+H_{\text{dep}},
+\end{equation}
+\begin{align}
+H_{\text{risk}}&=\frac{w_r}{n}\sum_{i}\sum_{p}r_i\,\frac{p}{P-1}\,x_{i,p},\label{eq:hrisk}\\
+H_{\text{bal}}&=w_b\sum_{p}\Bigl(\sum_{i}e_i\,x_{i,p}-\frac1P\Bigr)^{2},\label{eq:hbal}\\
+H_{\text{one}}&=A\sum_{i}\Bigl(1-\sum_{p}x_{i,p}\Bigr)^{2},\label{eq:hone}\\
+H_{\text{dep}}&=A\sum_{(i,j)\in D}\;\sum_{p<q}x_{i,p}\,x_{j,q}.\label{eq:hdep}
+\end{align}
+$H_{\text{risk}}$ charges each component its risk scaled by how late it is scheduled. $H_{\text{bal}}$ penalises deviation of each phase's effort share from the equal share $1/P$. $H_{\text{one}}$ enforces exactly one phase per component, and $H_{\text{dep}}$ penalises scheduling $i$ strictly before a component $j$ it depends on; co-migration in the same phase is allowed, which also makes circular imports satisfiable.
+
+All terms are at most quadratic. In particular, the workload requirement is written as a squared deviation from a target instead of a capacity inequality per phase, so no slack variables are needed and the qubit count stays at $nP$. Using $x^2=x$, \eqref{eq:hrisk}--\eqref{eq:hdep} expand into an upper-triangular matrix $Q$ and a constant.
+
+\begin{proposition}
+\label{prop:penalty}
+If $A>w_r+w_b\,(1-1/P)$, every minimiser of $H$ is a valid plan, that is, it assigns each component exactly one phase and violates no dependency.
+\end{proposition}
+\begin{proof}
+For a valid plan $H_{\text{one}}=H_{\text{dep}}=0$. Since $r_i\le1$ and $p/(P-1)\le1$, $H_{\text{risk}}\le w_r$. The effort shares of the phases, $L_p=\sum_ie_ix_{i,p}$, are non-negative and sum to one, so $\sum_p(L_p-1/P)^2=\sum_pL_p^2-1/P\le1-1/P$, and $H_{\text{bal}}\le w_b(1-1/P)$. Hence every valid plan has $H\le w_r+w_b(1-1/P)$. For an invalid bit string, at least one squared term in $H_{\text{one}}$ is at least 1 or at least one product in $H_{\text{dep}}$ equals 1, so $H_{\text{one}}+H_{\text{dep}}\ge A$, while $H_{\text{risk}},H_{\text{bal}}\ge0$. Thus $H\ge A$, which exceeds the energy of every valid plan. A valid plan always exists (all components in one phase), so no invalid string is a minimiser.
+\end{proof}
+We use $A=\max(2,\,w_r+w_b)$, which satisfies the bound, and $w_r=w_b=1$, $P=3$ unless stated. The bound is deliberately small: large penalties flatten the relative differences between valid plans and are known to hinder QAOA.
+
+\section{Solvers}
+\label{sec:solvers}
+\textbf{Exact.} All $P^n$ one-phase-per-component assignments are enumerated. By Proposition~\ref{prop:penalty} the best of them is the global QUBO minimum. It serves as the reference for $n\le10$.
+
+\textbf{Greedy.} Components are taken in decreasing order of risk among those whose dependencies are already placed, and phases are filled up to an equal share of effort. This represents manual planning.
+
+\textbf{Simulated annealing (SA).} Single-bit-flip Metropolis dynamics~\cite{kirkpatrick} on the QUBO, with a geometric temperature schedule from 2.0 to 0.02 over 400 sweeps and 8 restarts.
+
+\textbf{QAOA.} The QUBO is mapped to an Ising Hamiltonian with $x=(1-z)/2$. The circuit~\eqref{eq:qaoa} uses $R_{ZZ}$ and $R_Z$ rotations for the cost layer and $R_X$ rotations for the mixer. Coefficients are scaled by the largest magnitude so that angles fall in a comparable range across instances. Angles are optimised with COBYLA~\cite{powell} (at most 200 evaluations per start). Depth $p{=}1$ uses a linear-ramp start and two random starts; depth $p{+}1$ starts from the interpolated optimum of depth $p$~\cite{zhou} and from a linear ramp. The final state is sampled 2048 times and the lowest-energy sample is returned. Circuits are built with Qiskit~\cite{qiskit} and simulated without noise. Because $H_C$ is diagonal, the same state can be computed directly with array operations; we verified that this agrees with Qiskit's state-vector simulation of the gate circuit to within $10^{-10}$ in every probability and use it for the larger instances.
+
+\section{Evaluation}
+\label{sec:eval}
+All experiments ran on a laptop with an AMD Ryzen~5 5500U processor, using Python~3.13, Qiskit~2.5 and the \texttt{cryptography} library version~50 (OpenSSL~4.0) for both classical and post-quantum primitives. Every table and figure is regenerated by one script in the project repository.
+
+\subsection{Case Study}
+The case study is a secure file-transfer application of ten Python files. Its legacy version uses RSA-2048 with OAEP for key transport, ECDH and ECDSA on P-256, AES-128-GCM, MD5 and SHA-1. The scanner reports 14 vulnerable usages (13 in five modules and one RSA-2048 certificate) and three library dependencies to review; the readiness score is 42.5. Table~\ref{tab:case} lists the components and the optimal plan. Exact enumeration, SA and QAOA ($p{=}2$, 15 qubits) return the same plan with energy 0.297; the greedy plan has energy 0.466, 57\% higher, because it fills phases in risk order one component at a time: it places only the key store in phase 1, moves the highest-risk module (key exchange) to phase 2, and leaves three modules for phase 3.
+
+\begin{table}[t]
+\caption{Case study: components and optimal three-phase plan}
+\label{tab:case}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrlc@{}}
+\toprule
+Component & Risk & Effort & Depends on & Phase\\
+\midrule
+key\_exchange & 86.6 & 6.0 & keystore & 1\\
+keystore & 56.2 & 5.5 & -- & 1\\
+envelope & 64.3 & 4.0 & integrity, keystore & 2\\
+integrity & 20.5 & 2.5 & -- & 2\\
+signing & 60.0 & 4.0 & keystore & 3\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The migrated version replaces RSA-OAEP and ECDH with ML-KEM-768, ECDSA with ML-DSA-65, AES-128 with AES-256 and the hashes with SHA-256 and SHA3-256. The module that orchestrates a transfer is byte-identical in both versions, which shows that the cryptography was isolated behind stable interfaces. The scanner finds no vulnerable usage in the migrated version (readiness 100).
+
+\subsection{Open-Source Projects}
+Table~\ref{tab:repos} applies the pipeline to five public Python projects, scanned at their default branch in October 2026. All five contain quantum-vulnerable cryptography in non-test code. For the two projects with more than two affected modules, the optimised plan has 60\% and 42\% lower energy than the greedy plan; with one or two modules the choice is trivial and all solvers coincide. In Paramiko seven of the eight affected modules are mutually reachable through the package's import structure, so the model must place them in one phase and the optimal plan migrates all eight together; the greedy heuristic splits them and pays a larger workload imbalance. This shows both that the formulation handles circular dependencies and that import reachability is a coarse notion of dependency (Section~VII). Paramiko needs 24 variables at $P{=}3$, beyond the simulator limit, and was planned with the classical solvers.
+
+\begin{table}[t]
+\caption{Open-source projects ($P=3$). V: vulnerable usages; M: affected modules; energies of the exact, SA and greedy plans}
+\label{tab:repos}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Project & Files & V & M & Score & Exact & SA & Greedy\\
+\midrule
+pycryptodome & 186 & 53 & 5 & 41.1 & 0.280 & 0.280 & 0.695\\
+paramiko & 46 & 19 & 8 & 41.4 & 0.667 & 0.667 & 1.147\\
+python-jose & 20 & 12 & 2 & 29.2 & 0.534 & 0.534 & 0.534\\
+pyjwt & 14 & 6 & 1 & 28.0 & 0.667 & 0.667 & 0.667\\
+python-rsa & 16 & 4 & 2 & 29.8 & 0.507 & 0.507 & 0.507\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{QAOA on Synthetic Instances}
+We generated random instances with $n=2,\dots,6$ components and $P=3$ (6 to 18 qubits), \qaoaInstances{} per size, with risks uniform in $[20,100]$, efforts uniform in $[1,8]$ person-days and each acyclic dependency present with probability 0.3. Table~\ref{tab:qaoa} reports means over instances. The approximation ratio is $(E_{\max}-\langle H\rangle)/(E_{\max}-E_{\min})$ over all $2^N$ bit strings. Amplification is the probability of measuring an optimal string divided by its probability under uniform sampling.
+
+\begin{table*}[t]
+\caption{QAOA on random instances (mean over \qaoaInstances{} instances per size; approximation ratio with standard deviation). Success is the probability that at least one of 2048 measurements is optimal}
+\label{tab:qaoa}
+\centering
+\footnotesize
+\input{generated/qaoa_table}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/e2_p_optimal.png}
+\caption{Probability of measuring the optimal plan in a single shot, compared with uniform sampling.}
+\label{fig:popt}
+\end{figure}
+
+Three observations follow. First, QAOA concentrates probability on good plans: at \qaoaMaxQubits{} qubits and $p{=}3$ a single measurement is optimal with probability \qaoaPoptBig\%, \qaoaAmpBig{} times the uniform rate, and \qaoaPvalidBig\% of measurements are valid plans although valid plans are a vanishing fraction of all bit strings. Second, the single-shot probability still falls quickly with problem size (Fig.~\ref{fig:popt}), from \qaoaPoptSmall\% at 6 qubits to \qaoaPoptBig\% at \qaoaMaxQubits{}. Keeping the best of 2048 measurements returned the optimum in \qaoaFoundAll\% of all runs; at \qaoaMaxQubits{} qubits it did so in \qaoaFoundBigDeep\% of runs at $p{=}3$ but only \qaoaFoundBigOne\% at $p{=}1$, against an expected \uniformSuccessBig\% for uniform sampling. This post-selection, and not the expected energy, is what produces correct plans. Third, depth matters more as the problem grows: with interpolated starting angles the approximation ratio rises from about 0.92 at $p{=}1$ to about 0.97 at $p{=}3$ at every size, and at \qaoaMaxQubits{} qubits the single-shot probability of the optimum is about twelve times higher at $p{=}3$ (\qaoaPoptBig\%) than at $p{=}1$ (\qaoaPoptBigOne\%).
+
+Simulation time grows exponentially with the number of qubits (about \qaoaTimeBig~s per run at \qaoaMaxQubits{} qubits and $p{=}3$), while SA solves the same instances in under a second. QAOA is therefore not competitive here, and noise on real hardware would lower the reported probabilities further.
+
+\subsection{Classical Solvers at Scale}
+Table~\ref{tab:classical} compares the classical solvers on instances with 5 to 40 components (15 to 120 variables), ten per size. SA matches the exact optimum on all 15-variable instances and on 4 of 10 instances with 30 variables, where its mean energy is 2.2\% above the optimum. All SA and greedy plans are valid. Greedy plans cost 94\% more energy than SA plans at $n=5$ and 17\% more at $n=40$; the gap narrows because with many components an equal-share fill is close to balanced, but it does not close (Fig.~\ref{fig:classical}). SA runs in 1.5~s at 120 variables.
+
+\begin{table}[t]
+\caption{Classical solvers on random instances (mean of 10)}
+\label{tab:classical}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{Energy} & SA & Greedy\\
+\cmidrule(lr){3-5}
+$n$ & $N$ & Exact & SA & Greedy & time (s) & excess \%\\
+\midrule
+5 & 15 & 0.230 & 0.230 & 0.430 & 0.21 & 93.8\\
+10 & 30 & 0.224 & 0.228 & 0.385 & 0.40 & 71.3\\
+20 & 60 & -- & 0.241 & 0.296 & 0.80 & 24.0\\
+30 & 90 & -- & 0.249 & 0.290 & 1.17 & 17.0\\
+40 & 120 & -- & 0.241 & 0.283 & 1.55 & 17.4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/e3_classical_energy.png}
+\caption{Plan energy of the classical solvers against the number of components (error bars: one standard deviation).}
+\label{fig:classical}
+\end{figure}
+
+\subsection{Performance Before and After Migration}
+Table~\ref{tab:bench} gives median timings over 30 repetitions and object sizes. ML-KEM-768 key generation, encapsulation and decapsulation each take about 0.2~ms or less, and its key generation is more than 300 times faster than RSA-2048. ML-DSA-65 signs in 1.6~ms, comparable to RSA-2048 and slower than ECDSA, and verifies in 0.4~ms. The cost is size: an ML-KEM-768 public key plus ciphertext is 2272~bytes against 130 for ECDH, and an ML-DSA-65 signature is 3309~bytes against 71 for ECDSA. SLH-DSA-SHA2-128f signatures are 17~kB and take about 0.26~s to produce with the implementation we used, which is why the recommender restricts it to long-lived certificates. RSA key generation time varies widely between runs because it searches for primes, which explains the two different RSA-2048 values in the table.
+
+End to end, for a 256~kB transfer in the case-study application, creating an identity falls from 81~ms to 1.2~ms, sending rises from 1.6~ms to 4.9~ms, receiving rises from 2.8~ms to 3.4~ms, and the cryptographic overhead per transfer rises from 433 to 5573~bytes. These figures agree in direction with protocol-level studies~\cite{paquin,sikeridis}.
+
+\begin{table}[t]
+\caption{Algorithm measurements (median of 30; times in ms, sizes in bytes). Op.~1: encapsulate or sign; Op.~2: decapsulate or verify; Payload: ciphertext or signature}
+\label{tab:bench}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Algorithm & Keygen & Op.~1 & Op.~2 & Pub.\ key & Payload\\
+\midrule
+RSA-2048 OAEP & 68.0 & 0.06 & 1.26 & 294 & 256\\
+ECDH P-256 & 0.04 & 0.18 & 0.11 & 65 & 65\\
+X25519 & 0.09 & 0.14 & 0.07 & 32 & 32\\
+ML-KEM-768 & 0.20 & 0.04 & 0.09 & 1184 & 1088\\
+ML-KEM-1024 & 0.30 & 0.06 & 0.09 & 1568 & 1568\\
+\midrule
+RSA-2048 PSS & 123.8 & 1.47 & 0.07 & 294 & 256\\
+ECDSA P-256 & 0.03 & 0.06 & 0.16 & 65 & 71\\
+Ed25519 & 0.07 & 0.11 & 0.23 & 32 & 64\\
+ML-DSA-44 & 0.22 & 1.15 & 0.40 & 1312 & 2420\\
+ML-DSA-65 & 0.39 & 1.56 & 0.43 & 1952 & 3309\\
+ML-DSA-87 & 0.57 & 2.25 & 0.64 & 2592 & 4627\\
+SLH-DSA-128f & 20.6 & 257.9 & 15.3 & 32 & 17088\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion and Limitations}
+\textbf{What the optimisation adds.} Across the case study, the open-source projects and the synthetic instances, plans obtained by optimisation are consistently better than the greedy plan under the same objective. The improvement comes from considering dependencies and workload jointly, which a risk-ordered list cannot do.
+
+\textbf{What QAOA adds.} At present, nothing in solution quality or time. Simulated annealing reaches the same or nearly the same plans faster and at sizes far beyond the simulator. The formulation is nevertheless hardware-ready: it uses $nP$ qubits with no ancillas, and the penalty bound keeps coefficients small. One-hot constraints could instead be enforced with an XY mixer~\cite{hadfield}, which would confine the search to valid assignments; we leave this to future work.
+
+\textbf{Threats to validity.} The risk and effort models are heuristics with hand-chosen coefficients; they determine the objective, so a different model would change the plans, though not the method. The scanner recognises a fixed set of Python libraries and literal arguments; cryptography reached through other libraries or chosen at run time is missed, and we did not measure precision and recall against a labelled benchmark. Dependencies are derived from import reachability, which over-approximates real coupling when a package initialiser imports every module, as in Paramiko. Components are modules, which is finer than how organisations usually schedule work. Synthetic instances are random and small. QAOA was simulated without noise. Timings come from one machine and one library version, and the SLH-DSA implementation is a different package from the others. The case-study application was written for this work.
+
+\section{Conclusion}
+We formulated the ordering of a post-quantum migration as a QUBO problem with a provable penalty bound and no slack variables, and embedded it in a working framework that takes a Python project from cryptographic inventory to a phased plan. Optimised plans were up to 60\% better than a greedy baseline on real projects. QAOA, simulated up to \qaoaMaxQubits{} qubits, amplified the probability of optimal plans over uniform sampling by a mean factor of \qaoaAmpBig{} at the largest size and recovered the optimum in \qaoaFoundDeep\% of depth-3 runs by post-selection, but simulated annealing remained the practical solver. Migrating a case-study application to ML-KEM and ML-DSA removed all vulnerable usages at a measured cost of a few milliseconds and about 5~kB per transfer. Future work includes constraint-preserving mixers, execution on quantum hardware, validation of the scanner against a labelled corpus, support for further languages, and calibration of the risk model with practitioners.
+
+% TODO(authors): add acknowledgements here if required. Check the target venue's
+% policy on disclosing the use of AI tools in preparing the manuscript and follow it.
+
+\begin{thebibliography}{00}
+\bibitem{shor} P. W. Shor, ``Polynomial-time algorithms for prime factorization and discrete logarithms on a quantum computer,'' \emph{SIAM J. Comput.}, vol. 26, no. 5, pp. 1484--1509, 1997.
+\bibitem{gidney} C. Gidney and M. Eker{\aa}, ``How to factor 2048 bit RSA integers in 8 hours using 20 million noisy qubits,'' \emph{Quantum}, vol. 5, p. 433, 2021.
+\bibitem{mosca} M. Mosca, ``Cybersecurity in an era with quantum computers: Will we be ready?'' \emph{IEEE Security \& Privacy}, vol. 16, no. 5, pp. 38--41, 2018.
+\bibitem{fips203} National Institute of Standards and Technology, ``Module-lattice-based key-encapsulation mechanism standard,'' FIPS 203, Aug. 2024.
+\bibitem{fips204} National Institute of Standards and Technology, ``Module-lattice-based digital signature standard,'' FIPS 204, Aug. 2024.
+\bibitem{fips205} National Institute of Standards and Technology, ``Stateless hash-based digital signature standard,'' FIPS 205, Aug. 2024.
+\bibitem{ir8547} D. Moody, R. Perlner, A. Regenscheid, A. Robinson, and D. Cooper, ``Transition to post-quantum cryptography standards,'' NIST IR 8547 (initial public draft), Nov. 2024.
+\bibitem{joseph} D. Joseph \emph{et al.}, ``Transitioning organizations to post-quantum cryptography,'' \emph{Nature}, vol. 605, pp. 237--243, 2022.
+\bibitem{ott} D. Ott, C. Peikert, \emph{et al.}, ``Identifying research challenges in post quantum cryptography migration and cryptographic agility,'' arXiv:1909.07353, 2019.
+\bibitem{hasan} K. F. Hasan, L. Simpson, M. A. R. Baee, C. Islam, Z. Rahman, W. Armstrong, P. Gauravaram, and M. McKague, ``A framework for migrating to post-quantum cryptography: Security dependency analysis and case studies,'' \emph{IEEE Access}, vol. 12, 2024, doi: 10.1109/ACCESS.2024.3360412.
+\bibitem{weinberg} A. I. Weinberg, ``Preparing for the post quantum era: Quantum ready architecture for security and risk management (QUASAR) -- a strategic framework for cybersecurity,'' arXiv:2505.17034, 2025.
+\bibitem{grover} L. K. Grover, ``A fast quantum mechanical algorithm for database search,'' in \emph{Proc. 28th ACM Symp. Theory of Computing (STOC)}, 1996, pp. 212--219.
+\bibitem{bernstein} D. J. Bernstein and T. Lange, ``Post-quantum cryptography,'' \emph{Nature}, vol. 549, pp. 188--194, 2017.
+\bibitem{paquin} C. Paquin, D. Stebila, and G. Tamvada, ``Benchmarking post-quantum cryptography in TLS,'' in \emph{Post-Quantum Cryptography (PQCrypto 2020)}, LNCS vol. 12100, Springer, 2020, pp. 72--91.
+\bibitem{sikeridis} D. Sikeridis, P. Kampanakis, and M. Devetsikiotis, ``Post-quantum authentication in TLS 1.3: A performance study,'' in \emph{Proc. Network and Distributed System Security Symp. (NDSS)}, 2020.
+\bibitem{naether} C. N\"ather and E. Hirsch, ``Hidden ciphers and where to find them: Static discovery and assessment of cryptographic assets in software,'' arXiv:2608.04857, 2026.
+\bibitem{cryptoguard} S. Rahaman \emph{et al.}, ``CryptoGuard: High precision detection of cryptographic vulnerabilities in massive-sized Java projects,'' in \emph{Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)}, 2019, pp. 2455--2472.
+\bibitem{crysl} S. Kr\"uger, J. Sp\"ath, K. Ali, E. Bodden, and M. Mezini, ``CrySL: An extensible approach to validating the correct usage of cryptographic APIs,'' in \emph{Proc. 32nd European Conf. Object-Oriented Programming (ECOOP)}, 2018, pp. 10:1--10:27.
+\bibitem{wickert} A.-K. Wickert, L. Baumg\"artner, F. Breitfelder, and M. Mezini, ``Python crypto misuses in the wild,'' in \emph{Proc. 15th ACM/IEEE Int. Symp. Empirical Software Engineering and Measurement (ESEM)}, 2021, doi: 10.1145/3475716.3484195.
+\bibitem{lucas} A. Lucas, ``Ising formulations of many NP problems,'' \emph{Frontiers in Physics}, vol. 2, art. 5, 2014.
+\bibitem{glover} F. Glover, G. Kochenberger, and Y. Du, ``Quantum bridge analytics I: A tutorial on formulating and using QUBO models,'' \emph{4OR}, vol. 17, pp. 335--371, 2019.
+\bibitem{farhi} E. Farhi, J. Goldstone, and S. Gutmann, ``A quantum approximate optimization algorithm,'' arXiv:1411.4028, 2014.
+\bibitem{hadfield} S. Hadfield, Z. Wang, B. O'Gorman, E. G. Rieffel, D. Venturelli, and R. Biswas, ``From the quantum approximate optimization algorithm to a quantum alternating operator ansatz,'' \emph{Algorithms}, vol. 12, no. 2, art. 34, 2019.
+\bibitem{zhou} L. Zhou, S.-T. Wang, S. Choi, H. Pichler, and M. D. Lukin, ``Quantum approximate optimization algorithm: Performance, mechanism, and implementation on near-term devices,'' \emph{Phys. Rev. X}, vol. 10, art. 021067, 2020.
+\bibitem{blekos} K. Blekos \emph{et al.}, ``A review on quantum approximate optimization algorithm and its variants,'' \emph{Physics Reports}, vol. 1068, pp. 1--66, 2024.
+\bibitem{kirkpatrick} S. Kirkpatrick, C. D. Gelatt, and M. P. Vecchi, ``Optimization by simulated annealing,'' \emph{Science}, vol. 220, no. 4598, pp. 671--680, 1983.
+\bibitem{powell} M. J. D. Powell, ``A direct search optimization method that models the objective and constraint functions by linear interpolation,'' in \emph{Advances in Optimization and Numerical Analysis}, Kluwer, 1994, pp. 51--67.
+\bibitem{qiskit} A. Javadi-Abhari \emph{et al.}, ``Quantum computing with Qiskit,'' arXiv:2405.08810, 2024.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,6 @@
+Repository,Files,Crypto usages,Vulnerable,Modules,Readiness,QUBO variables,Exact energy,Greedy energy,Simulated annealing energy
+Legrandin/pycryptodome,186,53,53,5,41.1,15,0.2804,0.6952,0.2804
+paramiko/paramiko,46,21,19,8,41.4,24,0.6667,1.1465,0.6667
+mpdavis/python-jose,20,12,12,2,29.2,6,0.5341,0.5341,0.5341
+jpadilla/pyjwt,14,6,6,1,28.0,3,0.6667,0.6667,0.6667
+sybrenstuvel/python-rsa,16,4,4,2,29.8,6,0.5074,0.5074,0.5074

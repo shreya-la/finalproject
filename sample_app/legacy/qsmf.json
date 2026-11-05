@@ -1,0 +1,7 @@
+{
+  "keystore.py": {"sensitivity": 2, "exposure": 1},
+  "key_exchange.py": {"sensitivity": 2, "exposure": 3},
+  "envelope.py": {"sensitivity": 2, "exposure": 2},
+  "signing.py": {"sensitivity": 2, "exposure": 2},
+  "integrity.py": {"sensitivity": 1, "exposure": 1}
+}

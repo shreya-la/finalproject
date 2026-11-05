@@ -1,0 +1,15 @@
+File,Line,Current,Replace with,Standard
+envelope.py,12,RSA-OAEP,ML-KEM-768,FIPS 203
+envelope.py,12,SHA-1,SHA-256 or SHA3-256,FIPS 180-4 / FIPS 202
+envelope.py,17,AES-128,AES-256-GCM,FIPS 197 / SP 800-38D
+integrity.py,8,MD5,SHA-256 or SHA3-256,FIPS 180-4 / FIPS 202
+integrity.py,13,SHA-1,SHA-256 or SHA3-256,FIPS 180-4 / FIPS 202
+key_exchange.py,18,ECC,ML-KEM-768 (encryption keys) / ML-DSA-65 (signing keys),FIPS 203 / FIPS 204
+key_exchange.py,19,ECDH,ML-KEM-768,FIPS 203
+key_exchange.py,29,ECDH,ML-KEM-768,FIPS 203
+keystore.py,36,RSA,ML-KEM-768 (encryption keys) / ML-DSA-65 (signing keys),FIPS 203 / FIPS 204
+keystore.py,37,ECC,ML-KEM-768 (encryption keys) / ML-DSA-65 (signing keys),FIPS 203 / FIPS 204
+keystore.py,38,ECC,ML-KEM-768 (encryption keys) / ML-DSA-65 (signing keys),FIPS 203 / FIPS 204
+signing.py,11,ECDSA,ML-DSA-65,FIPS 204
+signing.py,16,ECDSA,ML-DSA-65,FIPS 204
+certs/server.pem,0,RSA,ML-DSA-65 certificate (SLH-DSA for long-lived root CAs),FIPS 204 / FIPS 205
